@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cut a release: bump VERSION, test, commit, tag vX.Y.Z, push.
 # Usage: scripts/release.sh X.Y.Z [--no-test]
-# Consumers (e.g. stack-cli) pin the tag and build it on the target host.
+# Consumers (e.g. airstack) pin the tag and build it on the target host.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -20,7 +20,8 @@ CUR="$(cat VERSION)"
 if [ "$CUR" != "$V" ]; then
   echo "$V" > VERSION
   sed -i.bak "s/^version = \"$CUR\"/version = \"$V\"/" server/pyproject.toml && rm -f server/pyproject.toml.bak
-  git add VERSION server/pyproject.toml
+  (cd server && uv lock -q)   # the lock records the project version too
+  git add VERSION server/pyproject.toml server/uv.lock
   git commit -q -m "release v$V"
 fi
 git tag -a "v$V" -m "usage-server v$V"
