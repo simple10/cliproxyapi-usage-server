@@ -118,6 +118,7 @@ class Prices:
         self.provider_map = provider_map
         self._cache: dict[tuple[str, str], Price | None] = {}
         self._table: dict[str, dict[str, Price]] | None = None
+        self._sizes: list[int] | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -177,6 +178,7 @@ class Prices:
         with self._lock:
             self._cache.clear()
             self._table = None
+            self._sizes = None
 
     def _load(self) -> dict[str, dict[str, Price]]:
         with self._lock:
@@ -192,6 +194,19 @@ class Prices:
         with self._lock:
             self._table = table
         return table
+
+    def tier_sizes(self) -> list[int]:
+        """Every context-tier size in the price table, sorted. Each model's own
+        tier sizes are a subset, so one prompt band per gap prices every model."""
+        with self._lock:
+            if self._sizes is not None:
+                return self._sizes
+        table = self._load()
+        sizes = sorted({int(t["size"]) for prov in table.values() for p in prov.values() for t in p.tiers})
+        with self._lock:
+            if self._table is table:  # not invalidated meanwhile
+                self._sizes = sizes
+        return sizes
 
     def lookup(self, provider: str | None, model: str | None) -> Price | None:
         key = ((provider or "").lower(), (model or "").lower())
