@@ -91,14 +91,37 @@ def _str(v: Any, limit: int = 1024) -> str | None:
     return s[:limit] if s else None
 
 
+_GEMINI_FAMILY = ("gemini", "vertex", "aistudio", "antigravity")
+
+
+def _token_shape(provider: Any, inp: int, out: int, reasoning: int, cr: int, cw: int, total: int) -> str:
+    """Which upstream shape a record's token counts are in. See normalize()."""
+    prov = (provider or "").lower() if isinstance(provider, str) else ""
+    by_provider = ("claude" if prov in ("claude", "anthropic")
+                   else "gemini" if any(g in prov for g in _GEMINI_FAMILY) else "openai")
+    sums = {"claude": inp + out + cr + cw, "openai": inp + out, "gemini": inp + out + reasoning}
+    if inp < cr:  # input cannot include more cache reads than it has
+        sums.pop("openai"), sums.pop("gemini")
+    if total <= 0:
+        return by_provider if by_provider in sums else "claude"
+    exact = [k for k, v in sums.items() if v == total]
+    if by_provider in exact or not exact:
+        return by_provider if by_provider in sums else "claude"
+    return exact[0]
+
+
 def normalize(rec: dict[str, Any]) -> dict[str, Any] | None:
     """Turn one spool record (v1) into a requests row. None for bad records.
 
     Token rules:
-    - `input` is stored as *uncached* input. Anthropic reports it that way.
-      OpenAI-style usage reports prompt tokens including cached tokens; that is
-      detected from `total` (or, without a total, from the provider) and the
-      cached part is subtracted.
+    - `input` is stored as *uncached* input and `output` includes reasoning.
+      The host passes each upstream's own counts through, in one of three
+      shapes (CLIProxyAPI v8.1.8 parsers):
+        claude: input uncached;          total = in + out + cache_read + cache_write
+        openai: input includes cache;    total = in + out (reasoning is in out)
+        gemini: input includes cache;    total = in + out + reasoning
+      The shape is the one whose sum equals `total`. Without a total, or with
+      no exact match, the provider decides.
     - `cached` is ignored: for Claude the host fills it with the cache *write*
       count when there are no cache reads.
     - An unknown 5m/1h cache-write split counts the whole write as 5-minute.
@@ -110,16 +133,13 @@ def normalize(rec: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(rid, str) or not rid or ts is None:
         return None
     inp, out = _int(rec.get("input")), _int(rec.get("output"))
+    reasoning = _int(rec.get("reasoning"))
     cr, cw = _int(rec.get("cache_read")), _int(rec.get("cache_write"))
-    total = _int(rec.get("total"))
-    if cr > 0 and inp >= cr:
-        independent = inp + out + cr + cw
-        inclusive = inp + out
-        if total > 0:
-            if abs(total - inclusive) < abs(total - independent):
-                inp -= cr
-        elif (rec.get("provider") or "").lower() not in ("claude", "anthropic"):
-            inp -= cr
+    shape = _token_shape(rec.get("provider"), inp, out, reasoning, cr, cw, _int(rec.get("total")))
+    if shape != "claude" and inp >= cr:
+        inp -= cr
+    if shape == "gemini":
+        out += reasoning
     w5, w1 = _opt_int(rec.get("cache_write_5m")), _opt_int(rec.get("cache_write_1h"))
     if w5 is None and w1 is None:
         w5, w1 = cw, 0
@@ -162,12 +182,12 @@ def normalize(rec: dict[str, Any]) -> dict[str, Any] | None:
         "ttft_ms": _opt_int(rec.get("ttft_ms")),
         "input": max(inp, 0),
         "output": out,
-        "reasoning": _int(rec.get("reasoning")),
+        "reasoning": reasoning,
         "cache_read": cr,
         "cache_write": cw,
         "cache_write_5m": w5,
         "cache_write_1h": w1,
-        "total": total,
+        "total": _int(rec.get("total")),
         "ratelimit": json.dumps(rl, sort_keys=True) if isinstance(rl, dict) and rl else None,
     }
     return row

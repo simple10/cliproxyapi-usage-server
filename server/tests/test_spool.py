@@ -146,6 +146,22 @@ def test_normalize_tokens():
     # No total: provider decides.
     assert normalize(rec(provider="codex", input=1000, cache_read=800, total=0))["input"] == 200
     assert normalize(rec(provider="claude", input=1000, cache_read=800, total=0))["input"] == 1000
+    # OpenAI-style with reasoning: reasoning is already part of output.
+    r = normalize(rec(provider="codex", input=21024, output=300, reasoning=250, cache_read=12416, total=21324))
+    assert (r["input"], r["output"], r["reasoning"]) == (8608, 300, 250)
+    # Gemini: prompt includes cached tokens, thoughts are outside output.
+    # Thoughts >= half the cache read used to look like the Anthropic shape.
+    r = normalize(rec(provider="gemini", input=1000, output=50, reasoning=600, cache_read=800, total=1650))
+    assert (r["input"], r["output"], r["cache_read"]) == (200, 650, 800)
+    r = normalize(rec(provider="gemini", input=1000, output=50, reasoning=10, cache_read=800, total=1060))
+    assert (r["input"], r["output"]) == (200, 60)
+    assert normalize(rec(provider="antigravity", input=1000, output=50, reasoning=10, cache_read=800, total=0))["output"] == 60
+    # The sum decides over the provider name; the provider breaks ties.
+    assert normalize(rec(provider="gemini", input=1000, output=50, reasoning=10, cache_read=800, total=1050))["output"] == 50
+    r = normalize(rec(provider="claude", input=10, output=5, reasoning=100, cache_read=100, total=115))
+    assert (r["input"], r["output"]) == (10, 5)
+    # Input smaller than the cache read cannot include it.
+    assert normalize(rec(provider="codex", input=10, output=5, cache_read=100, total=115))["input"] == 10
     # Split given.
     r = normalize(rec(cache_write=30, cache_write_5m=10, cache_write_1h=20))
     assert (r["cache_write_5m"], r["cache_write_1h"]) == (10, 20)
