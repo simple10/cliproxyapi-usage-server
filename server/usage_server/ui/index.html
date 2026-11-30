@@ -225,7 +225,7 @@ function stackedBars(el, data, { money = true, height = 220 } = {}) {
 function rowsTable(rows, group, { onClick } = {}) {
   if (!rows.length) return '<p class="muted">No data.</p>';
   const extra = group === "auth" ? "<th>Type</th>" : group === "session" ? "<th>Project</th>" : "";
-  return `<table><tr><th>${esc(group)}</th>${extra}<th class="n">Requests</th><th class="n">Failed</th><th class="n">Input</th><th class="n">Output</th><th class="n">Cache read</th><th class="n">Cache write</th><th class="n">Est. cost</th></tr>
+  return `<table><tr><th>${esc(group)}</th>${extra}<th class="n">Requests</th><th class="n">Failed</th><th class="n" title="Input not served from the cache">New input</th><th class="n">Output</th><th class="n">Cache read</th><th class="n">Cache write</th><th class="n">Est. cost</th></tr>
   ${rows.map((r, i) => `<tr class="${onClick ? "click" : ""}" data-i="${i}"><td title="${esc(r.key)}">${esc(short(r.label, 48))}${r.hint && r.label !== r.hint ? ` <span class="muted mono">${esc(r.hint)}</span>` : ""}</td>
     ${group === "auth" ? `<td class="muted">${esc(r.auth_type || "")}</td>` : group === "session" ? `<td class="muted">${esc(r.project || "")}</td>` : ""}
     <td class="n">${fmtN(r.requests)}</td><td class="n ${r.failed ? "bad" : ""}">${r.key === "~transcript" ? '<span class="muted" title="Transcripts do not record failed requests">—</span>' : fmtN(r.failed)}</td><td class="n">${fmtN(r.input)}</td><td class="n">${fmtN(r.output)}</td><td class="n">${fmtN(r.cache_read)}</td><td class="n">${fmtN(r.cache_write_5m + r.cache_write_1h)}</td>
@@ -252,7 +252,9 @@ async function overview(main) {
     <div class="tiles">
       <div class="tile"><div class="k">Estimated cost</div><div class="v">${fmt$(t.cost)}</div><div class="s">at API list prices${t.unpriced_requests ? ` · ${fmtN(t.unpriced_requests)} unpriced` : ""}</div></div>
       <div class="tile"><div class="k">Requests</div><div class="v">${fmtN(t.requests)}</div><div class="s ${t.failed ? "bad" : ""}">${fmtN(t.failed)} failed</div></div>
-      <div class="tile"><div class="k">Tokens</div><div class="v">${fmtN(t.tokens)}</div><div class="s">${fmtN(t.input)} in · ${fmtN(t.output)} out</div></div>
+      <div class="tile" title="In = every prompt token: new input + cache read + cache write. In + out = the total."><div class="k">Tokens</div><div class="v">${fmtN(t.tokens)}</div>
+        <div class="s">${fmtN(t.input + t.cache_read + t.cache_write_5m + t.cache_write_1h)} in · ${fmtN(t.output)} out</div>
+        <div class="s">in: ${fmtN(t.input)} new · ${fmtN(t.cache_read)} cache read · ${fmtN(t.cache_write_5m + t.cache_write_1h)} cache write</div></div>
       <div class="tile"><div class="k">Cache</div><div class="v">${fmtN(t.cache_read)}</div><div class="s">read · ${fmtN(t.cache_write_5m + t.cache_write_1h)} written</div></div>
     </div>
     ${sourceSplit(sum.by_source || {})}
@@ -314,7 +316,7 @@ async function sessions(main) {
 function usageTable(u) {
   const ms = Object.entries(u || {});
   if (!ms.length) return '<span class="muted">—</span>';
-  return `<table><tr><th>Model</th><th class="n">Input</th><th class="n">Output</th><th class="n">Cache read</th><th class="n">Write 5m</th><th class="n">Write 1h</th></tr>${ms.map(([m, x]) => `<tr><td>${esc(m)}</td><td class="n">${fmtN(x.input)}</td><td class="n">${fmtN(x.output)}</td><td class="n">${fmtN(x.cache_read)}</td><td class="n">${fmtN(x.cache_write_5m)}</td><td class="n">${fmtN(x.cache_write_1h)}</td></tr>`).join("")}</table>`;
+  return `<table><tr><th>Model</th><th class="n" title="Input not served from the cache">New input</th><th class="n">Output</th><th class="n">Cache read</th><th class="n">Write 5m</th><th class="n">Write 1h</th></tr>${ms.map(([m, x]) => `<tr><td>${esc(m)}</td><td class="n">${fmtN(x.input)}</td><td class="n">${fmtN(x.output)}</td><td class="n">${fmtN(x.cache_read)}</td><td class="n">${fmtN(x.cache_write_5m)}</td><td class="n">${fmtN(x.cache_write_1h)}</td></tr>`).join("")}</table>`;
 }
 
 async function session(main) {
@@ -344,7 +346,7 @@ async function session(main) {
       <div class="card"><h2>Proxy by model</h2>${rowsTable(p.by_model, "model")}</div>
       <div class="card"><h2>Proxy by upstream</h2>${rowsTable(p.by_auth, "auth")}</div>
     </div>
-    <div class="card"><h2>Timeline <small>· proxy requests</small></h2>${d.timeline.length ? `<table><tr><th>Time</th><th>Agent</th><th>Model</th><th class="n">In</th><th class="n">Out</th><th class="n">Cache read</th><th class="n">Cache write</th><th class="n">Latency</th><th>Status</th></tr>${d.timeline.slice(-300).map(x => `<tr><td>${fmtT(x.ts)}</td><td class="mono">${esc(short(x.agent_id, 18))}</td><td class="muted">${esc(x.model)}</td><td class="n">${fmtN(x.input)}</td><td class="n">${fmtN(x.output)}</td><td class="n">${fmtN(x.cache_read)}</td><td class="n">${fmtN(x.cache_write)}</td><td class="n">${x.latency_ms != null ? x.latency_ms + " ms" : ""}</td><td class="${x.failed ? "bad" : ""}">${x.failed ? "failed " + (x.status || "") : "ok"}</td></tr>`).join("")}</table>` : '<p class="muted">No proxy requests.</p>'}</div>`;
+    <div class="card"><h2>Timeline <small>· proxy requests</small></h2>${d.timeline.length ? `<table><tr><th>Time</th><th>Agent</th><th>Model</th><th class="n" title="Input not served from the cache">New in</th><th class="n">Out</th><th class="n">Cache read</th><th class="n">Cache write</th><th class="n">Latency</th><th>Status</th></tr>${d.timeline.slice(-300).map(x => `<tr><td>${fmtT(x.ts)}</td><td class="mono">${esc(short(x.agent_id, 18))}</td><td class="muted">${esc(x.model)}</td><td class="n">${fmtN(x.input)}</td><td class="n">${fmtN(x.output)}</td><td class="n">${fmtN(x.cache_read)}</td><td class="n">${fmtN(x.cache_write)}</td><td class="n">${x.latency_ms != null ? x.latency_ms + " ms" : ""}</td><td class="${x.failed ? "bad" : ""}">${x.failed ? "failed " + (x.status || "") : "ok"}</td></tr>`).join("")}</table>` : '<p class="muted">No proxy requests.</p>'}</div>`;
   $("#back").onclick = e => { e.preventDefault(); state.view = "sessions"; render(); };
   $("#reparse").onclick = async () => {
     try { const res = await api("/api/session/reparse", { id: d.id }, { method: "POST" }); $("#rpmsg").textContent = res.queued ? "Queued. Refresh in a few seconds." : "Not found."; }
