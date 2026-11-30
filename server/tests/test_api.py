@@ -129,3 +129,20 @@ def test_prices_and_health(env):
     assert [u["model"] for u in d["unknown"]] == ["mystery"]
     h = env.get("/api/health", headers=H).json()
     assert h["plugin"]["written"] == 5 and h["requests"]["count"] == 5 and h["prices"]["count"] > 0
+
+
+def test_summary_tier_in_one_pass(db):
+    """A model with two tiers: each prompt is priced at its own tier."""
+    from usage_server import queries
+    data = {"openai": {"models": {"gpt-5.5": MODELS_DEV["openai"]["models"]["gpt-5.5"]},},
+            "anthropic": {"models": {"claude-sonnet-4-5": MODELS_DEV["anthropic"]["models"]["claude-sonnet-4-5"]}}}
+    prices = Prices(db, "x", {"claude": "anthropic", "codex": "openai"})
+    prices.sync(fetch=lambda: data)
+    assert prices.tier_sizes() == [200_000, 272_000]
+    with db.write() as w:
+        for i, inp in enumerate((100_000, 250_000, 300_000)):  # gpt-5.5: base, base (250k < 272k), tier
+            w.execute("INSERT INTO requests(request_id, ts, provider, model, input, output, cache_read, cache_write, "
+                      "cache_write_5m, cache_write_1h) VALUES (?, 100, 'codex', 'gpt-5.5', ?, 0, 0, 0, 0, 0)", (f"r{i}", inp))
+    with db.read() as r:
+        a = queries.aggregate(r, prices, 0, 200, None, {})[()]
+    assert a["cost"] == pytest.approx((100_000 * 5 + 250_000 * 5 + 300_000 * 10) / 1e6)

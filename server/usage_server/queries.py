@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from .prices import Price, Prices, cost
+from .prices import Prices, cost
 
 TOKEN_COLS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 
@@ -134,8 +134,9 @@ class Agg(dict):
 
 
 def aggregate(conn, prices: Prices, frm: float, to: float, group: str | list[str] | None,
-              filters: dict[str, str] | None = None) -> dict[tuple, Agg]:
-    """Totals per group key (a tuple, one item per group dimension)."""
+              filters: dict[str, str] | None = None, rollup: bool = True) -> dict[tuple, Agg]:
+    """Totals per group key (a tuple, one item per group dimension). rollup=False
+    leaves out the days that only the daily rollup holds."""
     groups = [group] if isinstance(group, str) else list(group or [])
     for g in groups:
         if g not in GROUPS:
@@ -148,15 +149,20 @@ def aggregate(conn, prices: Prices, frm: float, to: float, group: str | list[str
     args = src_args + wargs
     sel = ", ".join(f"{e} AS g{i}" for i, e in enumerate(gexpr))
     gcols = ", ".join(f"g{i}" for i in range(len(gexpr)))
+    # Context-size tiers in the same pass: band b > 0 means the prompt is above
+    # sizes[b-1] and not above sizes[b]. Every model's tier sizes are among
+    # `sizes`, so all prompts in one band get the same tier for any model.
+    sizes = prices.tier_sizes()
+    band = ("CASE " + " ".join(f"WHEN prompt > {int(s)} THEN {i + 1}" for i, s in reversed(list(enumerate(sizes))))
+            + " ELSE 0 END") if sizes else "0"
     sql = (
-        f"SELECT {sel + ', ' if sel else ''}COALESCE(provider,'') AS p, COALESCE(model,'') AS m, "
+        f"SELECT {sel + ', ' if sel else ''}COALESCE(provider,'') AS p, COALESCE(model,'') AS m, {band} AS band, "
         "SUM(n) AS requests, SUM(failed) AS failed, "
         "SUM(input) AS input, SUM(output) AS output, SUM(cache_read) AS cache_read, "
         "SUM(cache_write_5m) AS cache_write_5m, SUM(cache_write_1h) AS cache_write_1h "
-        f"FROM {src_sql} WHERE {where} GROUP BY {gcols + ', ' if gcols else ''}p, m"
+        f"FROM {src_sql} WHERE {where} GROUP BY {gcols + ', ' if gcols else ''}p, m, band"
     )
     out: dict[tuple, Agg] = {}
-    tiered: dict[tuple[str, str], Price] = {}
     for row in conn.execute(sql, args):
         key = tuple(row[f"g{i}"] for i in range(len(gexpr)))
         a = out.setdefault(key, Agg())
@@ -170,31 +176,22 @@ def aggregate(conn, prices: Prices, frm: float, to: float, group: str | list[str
             if any(toks.values()):
                 a["unpriced_requests"] += row["requests"]
         else:
-            a["cost"] += cost(price, **toks)
-            if price.tiers:
-                tiered[(row["p"], row["m"])] = price
-    # Context-size tiers: re-price the requests whose prompt is above a tier size.
-    for (p, m), price in tiered.items():
-        sizes = [t["size"] for t in price.tiers]
-        prompt = "prompt"
-        band = "CASE " + " ".join(f"WHEN {prompt} > {s} THEN {i}" for i, s in reversed(list(enumerate(sizes)))) + " END"
-        tsql = (
-            f"SELECT {sel + ', ' if sel else ''}{band} AS band, "
-            "SUM(input) AS input, SUM(output) AS output, SUM(cache_read) AS cache_read, "
-            "SUM(cache_write_5m) AS cache_write_5m, SUM(cache_write_1h) AS cache_write_1h "
-            f"FROM {src_sql} WHERE {where} AND COALESCE(provider,'') = ? AND COALESCE(model,'') = ? "
-            f"AND {prompt} > ? GROUP BY {gcols + ', ' if gcols else ''}band"
-        )
-        for row in conn.execute(tsql, args + [p, m, sizes[0]]):
-            key = tuple(row[f"g{i}"] for i in range(len(gexpr)))
-            toks = {c: row[c] or 0 for c in TOKEN_COLS}
-            tier_price = price.for_prompt(sizes[row["band"]] + 1)
-            out[key]["cost"] += cost(tier_price, **toks) - cost(price, **toks)
+            b = row["band"]
+            a["cost"] += cost(price.for_prompt(sizes[b - 1] + 1) if b and price.tiers else price, **toks)
     # Days older than the raw retention come from the daily rollup.
-    raw_cutoff = _raw_cutoff(conn)
-    if raw_cutoff and frm < raw_cutoff and source != "transcript" and set(groups) <= {"api_key", "auth", "provider", "model", "session", "day", "source"}:
-        _add_rollup(conn, prices, out, groups, frm, min(to, raw_cutoff), filters)
+    if rollup and set(groups) <= ROLLUP_GROUPS:
+        _rollup_into(conn, prices, out, groups, frm, to, filters)
     return out
+
+
+ROLLUP_GROUPS = {"api_key", "auth", "provider", "model", "session", "day", "source"}
+
+
+def _rollup_into(conn, prices, out, groups, frm, to, filters) -> None:
+    """Adds the rollup days in [frm, raw_cutoff) when the source includes the proxy."""
+    raw_cutoff = _raw_cutoff(conn)
+    if raw_cutoff and frm < raw_cutoff and (filters.get("source") or "all") != "transcript":
+        _add_rollup(conn, prices, out, groups, frm, min(to, raw_cutoff), filters)
 
 
 def _raw_cutoff(conn) -> float | None:
@@ -268,8 +265,12 @@ def describe(conn, group: str, key: str, lab: dict) -> dict[str, Any]:
 
 def rows_for(conn, prices, group: str, frm, to, filters, limit: int | None = None, sort: str = "cost") -> list[dict]:
     agg = aggregate(conn, prices, frm, to, group, filters)
-    lab = labels(conn)
-    items = sorted(agg.items(), key=lambda kv: (kv[1].get(sort, 0) or 0), reverse=True)
+    return _rows(conn, group, agg, labels(conn), limit, sort)
+
+
+def _rows(conn, group: str, agg: dict[tuple, Agg], lab: dict, limit: int | None = None, sort: str = "cost") -> list[dict]:
+    # Ties (for example unpriced rows at cost 0) sort by key, so the top N is stable.
+    items = sorted(agg.items(), key=lambda kv: (-(kv[1].get(sort, 0) or 0), str(kv[0])))
     if limit:
         items = items[:limit]
     out = []
@@ -282,18 +283,58 @@ def rows_for(conn, prices, group: str, frm, to, filters, limit: int | None = Non
     return out
 
 
+def _add(dst: Agg, src: Agg) -> None:
+    for k, v in src.items():
+        dst[k] += v
+
+
+def _project_of(conn) -> Any:
+    """Python form of GROUPS["project"], keyed by root session."""
+    projects = {(r["harness"], r["session_id"]): r["project"]
+                for r in conn.execute("SELECT harness, session_id, project FROM sessions")}
+
+    def of(root: str) -> str:
+        if ":" not in root:
+            return ""  # no harness: the SQL form matches no session
+        harness, key = root.split(":", 1)
+        return projects.get((harness, key)) or ""
+    return of
+
+
+# The groups the overview needs. One pass grouped by all of them, then rolled up
+# in Python; "project" follows from "session". Provider and model are grouped
+# anyway (prices need them), so adding them costs no extra rows.
+_SUMMARY_GROUPS = ["source", "api_key", "auth", "provider", "model", "session"]
+
+
 def summary(conn, prices, frm, to, filters) -> dict[str, Any]:
-    tot = aggregate(conn, prices, frm, to, None, filters).get((), Agg())
+    filters = filters or {}
+    fine = aggregate(conn, prices, frm, to, _SUMMARY_GROUPS, filters, rollup=False)
+    # Rollup days count everywhere except "project": aggregate() never adds them
+    # to a project group (the rollup has no project), and Breakdown agrees.
+    roll: dict[tuple, Agg] = {}
+    _rollup_into(conn, prices, roll, _SUMMARY_GROUPS, frm, to, filters)
+    project_of = _project_of(conn)
+    tot = Agg()
+    by: dict[str, dict[tuple, Agg]] = {g: {} for g in _SUMMARY_GROUPS + ["project"]}
+    for rows, with_project in ((fine, True), (roll, False)):
+        for key, a in rows.items():
+            _add(tot, a)
+            parts = dict(zip(_SUMMARY_GROUPS, key))
+            if with_project:
+                parts["project"] = project_of(parts["session"])
+            for g, v in parts.items():
+                _add(by[g].setdefault((v,), Agg()), a)
+    lab = labels(conn)
     res = {
         "from": frm, "to": to,
         "totals": {**{k: v for k, v in tot.items()}, "cost": round(tot["cost"], 6),
                    "tokens": sum(tot[c] for c in TOKEN_COLS)},
         "top": {},
-        "by_source": {k[0]: {**a, "cost": round(a["cost"], 6)}
-                      for k, a in aggregate(conn, prices, frm, to, "source", filters).items()},
+        "by_source": {k[0]: {**a, "cost": round(a["cost"], 6)} for k, a in by["source"].items()},
     }
     for g in ("api_key", "auth", "provider", "model", "session", "project"):
-        res["top"][g] = rows_for(conn, prices, g, frm, to, filters, limit=5)
+        res["top"][g] = _rows(conn, g, by[g], lab, limit=5)
     return res
 
 
