@@ -147,3 +147,24 @@ def test_summary_one_pass_matches_per_group(env, f):
     _approx(old["by_source"], new["by_source"])
     for g, rows in old["top"].items():
         _approx(rows, new["top"][g])
+
+
+@pytest.mark.parametrize("f", [{}, {"source": "proxy"}, {"model": "m"}])
+def test_summary_one_pass_matches_per_group_with_rollup(env, f):
+    """Rollup days count in totals and every top list except project (as before)."""
+    db, prices, rng = env
+    with db.write() as w:
+        db.kv_set("raw_cutoff", str(HOUR_A + 86400), conn=w)
+        w.execute("INSERT INTO daily_rollup(day, api_key_hash, auth_id, provider, model, session_id, requests, input) "
+                  "VALUES ('2026-11-25', 'k', 'a', 'claude', 'm', ?, 3, 500)", (f"claude:{S1}:agent:x9",))
+    with db.read() as r:
+        new = queries.summary(r, prices, *rng, f)
+        old = _old_summary(r, prices, rng, f)
+    _approx(old, new)
+    assert new["totals"]["requests"] == sum(x["requests"] for x in new["by_source"].values())
+    if not f:
+        sess = {x["key"]: x["requests"] for x in new["top"]["session"]}
+        proj = {x["key"]: x["requests"] for x in new["top"]["project"]}
+        # Before raw_cutoff the rollup row blocks S1's transcript rows for that day.
+        assert sess[f"claude:{S1}"] == 1 + 3   # proxy + rollup
+        assert proj["myrepo"] == 1 + 1         # S1 proxy + S2 transcript; no rollup in project
