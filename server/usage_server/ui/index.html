@@ -124,6 +124,8 @@ const state = { view: "overview", source: localStorage.getItem("usage-server.sou
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+// One decimal, for short sub-lines ("18.9B in + 95.9M out").
+const fmt1 = n => n == null ? "—" : n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n));
 const fmtN = n => n == null ? "—" : n >= 1e9 ? (n / 1e9).toFixed(2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e4 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n));
 const fmt$ = (c, known = true) => (c == null || (!known && !c)) ? "—" : "$" + (c >= 100 ? c.toFixed(0) : c >= 1 ? c.toFixed(2) : c.toFixed(4));
 const fmtT = ts => ts ? new Date(ts * 1000).toLocaleString() : "—";
@@ -252,10 +254,9 @@ async function overview(main) {
     <div class="tiles">
       <div class="tile"><div class="k">Estimated cost</div><div class="v">${fmt$(t.cost)}</div><div class="s">at API list prices${t.unpriced_requests ? ` · ${fmtN(t.unpriced_requests)} unpriced` : ""}</div></div>
       <div class="tile"><div class="k">Requests</div><div class="v">${fmtN(t.requests)}</div><div class="s ${t.failed ? "bad" : ""}">${fmtN(t.failed)} failed</div></div>
-      <div class="tile" title="In = every prompt token: new input + cache read + cache write. In + out = the total."><div class="k">Tokens</div><div class="v">${fmtN(t.tokens)}</div>
-        <div class="s">${fmtN(t.input + t.cache_read + t.cache_write_5m + t.cache_write_1h)} in · ${fmtN(t.output)} out</div>
-        <div class="s">in: ${fmtN(t.input)} new · ${fmtN(t.cache_read)} cache read · ${fmtN(t.cache_write_5m + t.cache_write_1h)} cache write</div></div>
-      <div class="tile"><div class="k">Cache</div><div class="v">${fmtN(t.cache_read)}</div><div class="s">read · ${fmtN(t.cache_write_5m + t.cache_write_1h)} written</div></div>
+      <div class="tile" title="in = every prompt token: new input + cache read + cache write"><div class="k">Total tokens</div><div class="v">${fmtN(t.tokens)}</div><div class="s">${fmt1(t.input + t.cache_read + t.cache_write_5m + t.cache_write_1h)} in + ${fmt1(t.output)} out</div></div>
+      <div class="tile"><div class="k">Cache Read</div><div class="v">${fmtN(t.cache_read)}</div><div class="s">${t.requests ? fmtN(t.cache_read / t.requests) + " per request" : ""}</div></div>
+      <div class="tile"><div class="k">Cache Write</div><div class="v">${fmtN(t.cache_write_5m + t.cache_write_1h)}</div><div class="s">${t.requests ? fmtN((t.cache_write_5m + t.cache_write_1h) / t.requests) + " per request" : ""}</div></div>
     </div>
     ${sourceSplit(sum.by_source || {})}
     <div class="card"><h2>Estimated cost by ${ts.bucket}, by model <small>· estimate at API list prices</small></h2><div id="chart"></div></div>
