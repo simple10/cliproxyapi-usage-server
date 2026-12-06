@@ -4,7 +4,7 @@ Usage tracking and estimated cost for [CLIProxyAPI](https://github.com/router-fo
 
 It has two parts:
 
-- **`plugin/`.** A small CLIProxyAPI plugin written in Go. It writes each usage record to a local spool file and shows the dashboard inside the proxy's management panel. It only observes, never blocks requests, and makes no network calls on the request path.
+- **`plugin/`.** A small CLIProxyAPI plugin written in Go. It writes each usage record to a local spool file and shows the dashboard inside the proxy's management panel. It can also show extra pages from other local services (`panels`, see SPEC §4.4). It only observes, never blocks requests, and makes no network calls on the request path.
 - **`server/`.** A Python service. It reads the spool files into SQLite, prices tokens with [models.dev](https://models.dev), parses local agent transcripts (Claude Code first), and serves a JSON API and a dashboard. It can also run on its own, without the proxy.
 
 Status: runs in production on a single VPS (phases 0–4 in [docs/SPEC.md](docs/SPEC.md)). See [deploy/RUNBOOK.md](deploy/RUNBOOK.md) for cutover and rollback.
