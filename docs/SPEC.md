@@ -132,6 +132,12 @@ plugins:
       bridge-token: <random secret shared with the server>
       bridge-timeout-ms: 5000
       menu-label: Usage
+      panels:                               # optional extra pages (§4.4)
+        - id: test-broker                   # letters, digits and '-'
+          menu-label: Tests                 # default: the id
+          server-url: http://127.0.0.1:18100
+          bridge-token: <random secret shared with that service>
+          timeout-ms: 5000                  # default: bridge-timeout-ms
 ```
 
 ### 4.2 Spool writer rules
@@ -180,6 +186,15 @@ The record is one JSON object on one line. These field names are the contract be
   - It forwards the request to `<server-url><path>` with the other query parameters and the body.
   - It adds the header `X-Usage-Bridge-Token: <bridge-token>`. It does **not** forward the management key.
 - **Timeouts and errors.** Each forward has a timeout of `bridge-timeout-ms`. The route returns 504 on a timeout and 502 when the server can't be reached. Redirects are not followed, and response bodies are capped at 32 MB.
+- **Extra panels.** Each valid entry in `panels` adds one more page, served by another local service with the same rules:
+  - Resource `/panels/<id>`, with the entry's menu label. It forwards `GET` to `<server-url>/ui/`. There is no trailing `/`: the proxy removes it and then matches the path exactly.
+  - Routes `GET` and `POST` on `/v0/management/usage-server/panels/<id>/api?path=/api/...&...`, with the same path check, timeout (`timeout-ms`), redirect rule and size cap.
+  - The token goes in `X-Bridge-Token: <bridge-token>`. Each server only gets its own token. The management key is never forwarded.
+  - Panels work when `server-url` is empty (no usage dashboard). They need `enabled: true`.
+  - A bad entry (bad or duplicate id, missing or non-http(s) URL, missing token, wrong types) is skipped with a log line that names its position, not its values. The other entries and the usage dashboard keep working. If `panels` is not a list, it is ignored.
+- **Routing.** The plugin keeps a table of exact paths, rebuilt on every config change. A request goes only to the server that owns its path.
+- **Reload.** After each config reload the proxy calls `plugin.reconfigure`, then asks for the routes again (checked in v8.1.8 and later). So adding, changing or removing a panel needs no proxy restart. A restart is still needed when the plugin library changes.
+- **Trust.** Resource pages are not authenticated and run in a same-origin iframe with no sandbox. A panel's page can read anything the management panel can, including a stored management key. Add only services you trust, on loopback or a private network.
 
 ### 4.5 Build
 

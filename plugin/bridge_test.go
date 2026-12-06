@@ -53,17 +53,16 @@ func mgmtPayload(t *testing.T, method, path string, q url.Values, body string) [
 
 func withBridge(t *testing.T, base string, timeout time.Duration) {
 	t.Helper()
-	cfg := Config{Enabled: true, ServerURL: base, BridgeToken: "bridge-secret", MenuLabel: "Usage"}
-	global.cfg.Store(&cfg)
-	global.bridge.Store(newBridge(base, "bridge-secret", timeout))
-	t.Cleanup(func() { global.bridge.Store(nil); global.cfg.Store(nil) })
+	cfg := Config{Enabled: true, ServerURL: base, BridgeToken: "bridge-secret", MenuLabel: "Usage", BridgeTimeoutMS: int(timeout / time.Millisecond)}
+	global.routes.Store(buildRoutes(cfg))
+	t.Cleanup(func() { global.routes.Store(nil) })
 }
 
 func TestBridgeForwardsAPI(t *testing.T) {
 	var got seen
 	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		got = seen{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get(bridgeHeader), r.Header.Get("Authorization"), r.Header.Get("Content-Type"), string(b)}
+		got = seen{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get(usageHeader), r.Header.Get("Authorization"), r.Header.Get("Content-Type"), string(b)}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Set-Cookie", "x=y")
 		w.WriteHeader(201)
@@ -158,7 +157,7 @@ func TestBridgeErrors(t *testing.T) {
 }
 
 func TestBridgeDisabled(t *testing.T) {
-	global.bridge.Store(nil)
+	global.routes.Store(nil)
 	resp := global.handleManagement(mgmtPayload(t, "GET", "/v0/management/usage-server/api", nil, ""))
 	if resp.StatusCode != 503 {
 		t.Fatalf("status %d", resp.StatusCode)

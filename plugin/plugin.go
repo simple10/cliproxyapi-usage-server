@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -57,6 +58,22 @@ type Config struct {
 	BridgeTimeoutMS int `yaml:"bridge-timeout-ms"`
 	// MenuLabel is the label of the dashboard entry in the management panel.
 	MenuLabel string `yaml:"menu-label"`
+
+	// PanelsYAML is the raw `panels` list. Each entry is decoded on its own,
+	// so one bad entry is skipped instead of failing the whole config.
+	PanelsYAML yaml.Node `yaml:"panels"`
+	// Panels are the valid entries of PanelsYAML.
+	Panels []PanelConfig `yaml:"-"`
+}
+
+// PanelConfig is one extra page in the management panel, served by another
+// local service through the same bridge rules as the usage dashboard.
+type PanelConfig struct {
+	ID          string `yaml:"id"`
+	MenuLabel   string `yaml:"menu-label"`
+	ServerURL   string `yaml:"server-url"`
+	BridgeToken string `yaml:"bridge-token"`
+	TimeoutMS   int    `yaml:"timeout-ms"`
 }
 
 func defaultConfig() Config {
@@ -105,7 +122,64 @@ func parseConfig(raw []byte) (Config, error) {
 		cfg.MenuLabel = d.MenuLabel
 	}
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	cfg.Panels = parsePanels(&cfg.PanelsYAML, cfg.BridgeTimeoutMS)
 	return cfg, nil
+}
+
+var panelIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// parsePanels keeps the valid entries and logs each bad one. Log lines give
+// the entry's position, never its values, because a value may be a token.
+func parsePanels(node *yaml.Node, defaultTimeoutMS int) []PanelConfig {
+	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+		return nil
+	}
+	if node.Kind != yaml.SequenceNode {
+		logger.Printf("panels (line %d): must be a list; ignored", node.Line)
+		return nil
+	}
+	var out []PanelConfig
+	seen := map[string]bool{}
+	for i, item := range node.Content {
+		var p PanelConfig
+		if err := item.Decode(&p); err != nil {
+			logger.Printf("panels[%d] (line %d): not a valid entry; skipped", i, item.Line)
+			continue
+		}
+		p.ID = strings.TrimSpace(p.ID)
+		p.ServerURL = strings.TrimRight(strings.TrimSpace(p.ServerURL), "/")
+		p.MenuLabel = strings.TrimSpace(p.MenuLabel)
+		if p.MenuLabel == "" {
+			p.MenuLabel = p.ID
+		}
+		if p.TimeoutMS <= 0 {
+			p.TimeoutMS = defaultTimeoutMS
+		}
+		var why string
+		switch {
+		case !panelIDPattern.MatchString(p.ID):
+			why = "id must be 1-64 letters, digits or '-'"
+		case seen[p.ID]:
+			why = "duplicate id " + p.ID
+		case !validServerURL(p.ServerURL):
+			why = "server-url must be http:// or https:// with a host and no query"
+		case strings.TrimSpace(p.BridgeToken) == "":
+			why = "bridge-token is required"
+		}
+		if why != "" {
+			logger.Printf("panels[%d] (line %d): %s; skipped", i, item.Line, why)
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+func validServerURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" &&
+		u.User == nil && u.RawQuery == "" && u.Fragment == "" && !u.ForceQuery
 }
 
 // state is the plugin's process-wide state. The host calls into the plugin
@@ -114,9 +188,8 @@ func parseConfig(raw []byte) (Config, error) {
 // that a slow operation (closing a writer, a bridge call) could hold.
 type state struct {
 	applyMu sync.Mutex // serializes lifecycle calls only
-	cfg     atomic.Pointer[Config]
 	spool   atomic.Pointer[spoolWriter]
-	bridge  atomic.Pointer[bridge]
+	routes  atomic.Pointer[routeTable]
 	// exportPanics counts panics recovered at the C ABI boundary.
 	exportPanics atomic.Int64
 }
@@ -221,13 +294,10 @@ func lifecycle(payload []byte) []byte {
 func (s *state) apply(cfg Config) {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
-	c := cfg
-	s.cfg.Store(&c)
-
 	var old *spoolWriter
+	s.routes.Store(buildRoutes(cfg))
 	if !cfg.Enabled {
 		old = s.spool.Swap(nil)
-		s.bridge.Store(nil)
 	} else {
 		cur := s.spool.Load()
 		if cur == nil || cur.cfgChanged(cfg) {
@@ -237,11 +307,6 @@ func (s *state) apply(cfg Config) {
 			}
 			old = s.spool.Swap(w) // w may be nil
 		}
-		if cfg.ServerURL != "" {
-			s.bridge.Store(newBridge(cfg.ServerURL, cfg.BridgeToken, time.Duration(cfg.BridgeTimeoutMS)*time.Millisecond))
-		} else {
-			s.bridge.Store(nil)
-		}
 	}
 	if old != nil {
 		old.close()
@@ -249,14 +314,6 @@ func (s *state) apply(cfg Config) {
 }
 
 func (s *state) currentSpool() *spoolWriter { return s.spool.Load() }
-
-func (s *state) currentBridge() (*bridge, Config) {
-	var cfg Config
-	if c := s.cfg.Load(); c != nil {
-		cfg = *c
-	}
-	return s.bridge.Load(), cfg
-}
 
 func (s *state) flush() {
 	if w := s.currentSpool(); w != nil {
@@ -267,7 +324,7 @@ func (s *state) flush() {
 func shutdown() {
 	global.applyMu.Lock()
 	defer global.applyMu.Unlock()
-	global.bridge.Store(nil)
+	global.routes.Store(nil)
 	if w := global.spool.Swap(nil); w != nil {
 		w.close()
 	}
