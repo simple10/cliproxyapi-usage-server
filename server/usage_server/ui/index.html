@@ -13,15 +13,13 @@
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
   --other: #a3a29c;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --surface-0: #121211; --surface-1: #1a1a19; --border: #33332f; --grid: #262624;
-    --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
-    --accent: #3987e5; --critical: #ff6b6b; --warning: #e0a030; --good: #0ca30c;
-    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --s8: #e66767;
-    --other: #6b6a65;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #121211; --surface-1: #1a1a19; --border: #33332f; --grid: #262624;
+  --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+  --accent: #3987e5; --critical: #ff6b6b; --warning: #e0a030; --good: #0ca30c;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --s8: #e66767;
+  --other: #6b6a65;
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--surface-0); color: var(--text-primary); }
@@ -75,6 +73,59 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .hidden { display: none !important; }
 a { color: var(--accent); }
 </style>
+<script>
+// Theme. In the proxy panel this page is a same-origin iframe, and the panel's theme button
+// changes the panel page, not the OS setting. So follow the parent page first, else the OS.
+// CLIProxyAPI's panel sets data-theme="dark" or "white" on <html>, or removes it for light.
+(() => {
+  const MQ = window.matchMedia("(prefers-color-scheme: dark)");
+  const lum = c => {
+    const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(c || "");
+    if (!m || (m[4] !== undefined && Number(m[4]) < 0.5)) return null;
+    return (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
+  };
+  const DARK = ["dark", "theme-dark", "dark-mode", "dark-theme"], LIGHT = ["light", "theme-light", "light-mode", "light-theme", "white"];
+  function panelDark() {
+    try {
+      if (window.parent === window) return null;
+      const w = window.parent, d = w.document;
+      const els = [d.documentElement, d.body].filter(Boolean);
+      for (const el of els) {
+        const a = ["data-theme", "data-color-scheme", "data-mode", "data-bs-theme"].map(k => (el.getAttribute(k) || "").toLowerCase()).join(" ");
+        if (/dark/.test(a)) return true;
+        if (/light|white/.test(a)) return false;
+      }
+      for (const el of els) {
+        if (DARK.some(c => el.classList.contains(c))) return true;
+        if (LIGHT.some(c => el.classList.contains(c))) return false;
+      }
+      // no marker: the first solid background behind the frame
+      for (let el = window.frameElement; el; el = el.parentElement) {
+        const l = lum(w.getComputedStyle(el).backgroundColor);
+        if (l != null) return l < 0.5;
+      }
+      const cs = w.getComputedStyle(d.documentElement).colorScheme;
+      return cs === "dark" ? true : cs === "light" ? false : null;
+    } catch { return null; } // cross-origin parent
+  }
+  function applyTheme() {
+    const t = (panelDark() ?? MQ.matches) ? "dark" : "light", root = document.documentElement;
+    if (root.dataset.theme === t) return;
+    const first = !root.dataset.theme;
+    root.dataset.theme = t;
+    if (!first) window.dispatchEvent(new Event("usage-themechange")); // charts read the CSS variables when they draw
+  }
+  applyTheme(); // before the first paint, so the page does not flash light
+  MQ.addEventListener("change", applyTheme);
+  try {
+    if (window.parent !== window) {
+      const d = window.parent.document, o = new MutationObserver(applyTheme);
+      for (const el of [d.documentElement, d.body]) if (el) o.observe(el, { attributes: true });
+      setInterval(applyTheme, 2000); // a theme set on an element deeper in the panel
+    }
+  } catch {}
+})();
+</script>
 </head>
 <body>
 <header>
@@ -405,7 +456,7 @@ $("#range").onchange = e => { state.days = +e.target.value; render(); };
 $("#refresh").onclick = () => render();
 $("#source").value = state.source;
 $("#source").onchange = e => { state.source = e.target.value; localStorage.setItem("usage-server.source", state.source); render(); };
-window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => render());
+window.addEventListener("usage-themechange", () => render());
 render();
 </script>
 </body>

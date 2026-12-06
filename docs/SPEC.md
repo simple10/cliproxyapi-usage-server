@@ -362,7 +362,7 @@ Requests arrive in one of 3 ways:
   - **Breakdown:** group by any dimension, with filters and sorting.
   - **Sessions:** a searchable list. A session's detail view has proxy totals, a cost table for each agent, skills, tool counts, pull requests opened and merged, a timeline, and a re-parse button.
   - **Settings:** labels, price status and plugin health.
-- **Theme:** light and dark, following `prefers-color-scheme`.
+- **Theme:** light and dark. Inside the proxy panel (a same-origin iframe) the page follows the panel theme: `data-theme` on the panel `<html>` (CLIProxyAPI sets `dark` or `white`, or no attribute for light), then other common markers, then the background color behind the frame. Opened directly, it follows `prefers-color-scheme`.
 
 ## 6. Transcript adapters (`server/usage_server/transcripts/`)
 
