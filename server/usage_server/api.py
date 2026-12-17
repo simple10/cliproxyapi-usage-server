@@ -37,15 +37,19 @@ class ManagementKeyCheck:
     """Validates a proxy management key by calling a cheap management endpoint.
     Answers are cached for 5 minutes, keyed by a hash of the key."""
 
+    # The proxy retires its built-in /v0/management endpoints on 2027-01-01. The v8
+    # path needs proxy v8.1.0; older proxies answer 404 and get the v0 path.
+    PATHS = ("/v8/management/server/server-id", "/v0/management/debug")
+
     def __init__(self, cpa_url: str, ttl: float = 300, opener: Callable | None = None):
-        self.url = cpa_url.rstrip("/") + "/v0/management/debug" if cpa_url else ""
+        self.urls = [cpa_url.rstrip("/") + p for p in self.PATHS] if cpa_url else []
         self.ttl = ttl
         self._cache: dict[str, tuple[bool, float]] = {}
         self._lock = threading.Lock()
         self._open = opener or (lambda req: urllib.request.urlopen(req, timeout=5))
 
     def check(self, key: str) -> bool:
-        if not self.url or not key:
+        if not self.urls or not key:
             return False
         h = hashlib.sha256(key.encode()).hexdigest()
         now = time.time()
@@ -54,16 +58,19 @@ class ManagementKeyCheck:
             if hit and now - hit[1] < self.ttl:
                 return hit[0]
         ok = False
-        try:
-            req = urllib.request.Request(self.url, headers={"Authorization": f"Bearer {key}"})
-            with self._open(req) as resp:
-                ok = 200 <= resp.status < 300
-        except urllib.error.HTTPError as e:
-            ok = False
-            if e.code >= 500:
-                return False  # do not cache server trouble
-        except Exception:
-            return False  # unreachable: do not cache
+        for url in self.urls:
+            try:
+                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
+                with self._open(req) as resp:
+                    ok = 200 <= resp.status < 300
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    continue  # this proxy does not have the endpoint
+                if e.code >= 500:
+                    return False  # do not cache server trouble
+            except Exception:
+                return False  # unreachable: do not cache
+            break  # never retry a refused key: the proxy bans an IP after 5 failures
         with self._lock:
             if len(self._cache) > 1000:
                 self._cache.clear()
