@@ -346,7 +346,7 @@ Requests arrive in one of 3 ways:
 
 1. **Through the bridge.** The request carries `X-Usage-Bridge-Token`, which must equal `USAGE_BRIDGE_TOKEN` (compared in constant time). The proxy has already checked the management key.
 2. **Standalone with a token.** The request carries `Authorization: Bearer <token>`, and the token is one of `USAGE_API_TOKENS`.
-3. **Standalone with the management key** (optional). The server checks the key once by calling `GET /v0/management/debug` on `USAGE_CPA_URL`, then caches the answer for 5 minutes. Failures to reach the proxy are not cached. This only works when the proxy accepts management calls from the server's address, which may need `management.allow-remote: true`.
+3. **Standalone with the management key** (optional). The server checks the key once by calling `GET /v8/management/server/server-id` on `USAGE_CPA_URL` (proxies older than v8.1.0 answer 404, and it then calls `GET /v0/management/debug`), then caches the answer for 5 minutes. Failures to reach the proxy are not cached. This only works when the proxy accepts management calls from the server's address, which may need `management.allow-remote: true`.
 
 `/ui/` and its assets need no auth and contain no data. All `/api/*` endpoints need one of the 3 methods.
 

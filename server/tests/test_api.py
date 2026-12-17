@@ -70,6 +70,35 @@ def test_auth(env):
     assert r.status_code == 200 and "<html" in r.text and "Content-Security-Policy" in r.headers
 
 
+@pytest.mark.parametrize("has_v8, key, expected, paths", [
+    (True, "good", True, ["/v8/management/server/server-id"]),
+    (True, "bad", False, ["/v8/management/server/server-id"]),  # a refused key is sent once only
+    (False, "good", True, ["/v8/management/server/server-id", "/v0/management/debug"]),
+    (False, "bad", False, ["/v8/management/server/server-id", "/v0/management/debug"]),
+])
+def test_management_key_endpoints(has_v8, key, expected, paths):
+    import urllib.error
+    seen = []
+
+    class Resp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def opener(req):
+        seen.append(req.full_url.removeprefix("http://cpa"))
+        if "/v8/" in req.full_url and not has_v8:
+            raise urllib.error.HTTPError(req.full_url, 404, "no", {}, None)
+        if req.get_header("Authorization") != "Bearer good":
+            raise urllib.error.HTTPError(req.full_url, 401, "no", {}, None)
+        return Resp()
+
+    check = ManagementKeyCheck("http://cpa/", opener=opener)
+    assert check.check(key) is expected
+    assert check.check(key) is expected  # cached
+    assert seen == paths
+
+
 def test_summary_costs(env):
     d = env.get("/api/summary", headers=H, params=Q).json()
     t = d["totals"]
